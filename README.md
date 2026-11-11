@@ -34,6 +34,12 @@
 
 ## 🛠️ Сборка
 
+### Быстрая сборка через PowerShell:
+```powershell
+.\build.ps1
+```
+
+### Сборка через Maven:
 ```bash
 mvn clean package
 ```
