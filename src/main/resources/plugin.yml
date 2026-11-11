@@ -1,7 +1,7 @@
 name: XaeroForceDisabler
 version: '1.5'
 main: drqad.fairXaero.XaeroForceDisabler
-api-version: '1.21'
+api-version: '26.2'
 author: ['drqad']
 commands:
   xaero:
