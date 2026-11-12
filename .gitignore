@@ -5,3 +5,5 @@ target/
 *.iml
 .vscode/
 bin/
+logs/
+__pycache__/

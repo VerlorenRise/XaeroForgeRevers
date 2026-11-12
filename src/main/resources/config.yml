@@ -1,9 +1,12 @@
-# XaeroForceDisabler Configuration
+# XaeroForceDisabler 1.6 / Purpur 26.2
+# Native rules: entities hidden, cave mapping permitted.
+# Verified with Fabric Minimap 26.6.1 / World Map 1.47.1 / XaeroLib 1.8.3.
+# Player cave display preferences still apply. Keep fair-mode false for caves.
 #
 # Command Usage:
 # /xaero <scope> <setting> [value]
 # Scopes: global, world, world_nether, etc.
-# Settings: fair-mode, disable
+# Settings: fair-mode, disable, disable-radar, allow-cave-mode
 # Values: true, false
 #
 # Example:
@@ -19,6 +22,8 @@ debug: false
 global:
   fair-mode: false
   disable: false
+  disable-radar: true
+  allow-cave-mode: true
 
 # World-specific overrides
 overrides:

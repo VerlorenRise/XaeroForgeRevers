@@ -1,77 +1,72 @@
-# Xaero Minimap & WorldMap Protocol Reverse Engineering
+# Протокол Xaero: native rules и legacy chat
 
-Документация по реверс-инжинирингу протокола взаимодействия серверных плагинов и клиентских модов **Xaero's Minimap** и **Xaero's World Map**.
+## Проверенная конфигурация
 
----
+Исследованы оригинальные локальные JAR для Fabric/Minecraft 26.2:
 
-## 1. Механизм передачи серверных пакетов
-
-Xaero Minimap и WorldMap используют скрытые служебные последовательности форматирования в системных сообщениях чата (`tellraw` / System Chat Components). Клиентский мод перехватывает входящие системные сообщения в `xaero.common.events.ClientEvents#handleClientSystemChatReceivedEvent` и ищет специфические строки с Minecraft параграфами (`\u00a7` / `§`).
-
-### Таблица управляющих пакетов
-
-| Пакет (строка) | Unicode последовательность | Действие в клиенте |
+| Мод | Версия | SHA-256 |
 |---|---|---|
-| `§r§e§s§e§t§x§a§e§r§o` | `\u00a7r\u00a7e\u00a7s\u00a7e\u00a7t\u00a7x\u00a7a\u00a7e\u00a7r\u00a7o` | **Сброс ограничений**: `noMinimap = false`, `fairPlay = false`, `netherFairPlay = false`. Разрешено всё. |
-| `§n§o§m§i§n§i§m§a§p` | `\u00a7n\u00a7o\u00a7m\u00a7i\u00a7n\u00a7i\u00a7m\u00a7a\u00a7p` | **Полное отключение**: `noMinimap = true`. Миникарта полностью перестаёт отображаться. |
-| `§f§a§i§r§x§a§e§r§o` | `\u00a7f\u00a7a\u00a7i\u00a7r\u00a7x\u00a7a\u00a7e\u00a7r\u00a7o` | **Режим Fair-play**: `fairPlayOnlyMessageReceived = true`. Блокирует радар сущностей и пещерный режим. |
-| `§x§a§e§r§o§m§m§n§e§t§h§e§r§i§s§f§a§i§r` | `\u00a7x\u00a7a\u00a7e\u00a7r\u00a7o\u00a7m\u00a7m\u00a7n\u00a7e\u00a7t\u00a7h\u00a7e\u00a7r\u00a7i\u00a7s\u00a7f\u00a7a\u00a7i\u00a7r` | **Исключение для Незера (Minimap)**: `consideringNetherFairPlayMessage = true`. Разрешает пещеры в Незере при Fair-play. |
-| `§x§a§e§r§o§w§m§n§e§t§h§e§r§i§s§f§a§i§r` | `\u00a7x\u00a7a\u00a7e\u00a7r\u00a7o\u00a7w\u00a7m\u00a7n\u00a7e\u00a7t\u00a7h\u00a7e\u00a7r\u00a7i\u00a7s\u00a7f\u00a7a\u00a7i\u00a7r` | **Исключение для Незера (WorldMap)**: разрешает режим пещер на глобальной карте в Незере при Fair-play. |
+| Minimap | 26.6.1 | `d2fd23ffdccaa237f649f367efded753d9fbb5f19e5b8a414a25c3889e13e74b` |
+| World Map | 1.47.1 | `90edd652276d54732af49b585cdb3f5ce978324ae768a38497b9d8ac516b733a` |
 
----
+В обоих JAR встроена XaeroLib 1.8.3. Выводы относятся к этим версиям; совпадение номера канала в другой версии не доказывает совместимость. Официальная страница мода описывает серверные ограничения и legacy chat: [Xaero Minimap](https://modrinth.com/mod/xaeros-minimap).
 
-## 2. Архитектура клиентских ограничений Xaero
+## Native ClientboundRulesPacket — решение без патча клиента
 
-В клиентском коде (`xaero.hud.minimap.config.option.value.redirect.MinimapConfigOptionClientRedirectors`):
+В `xaero.hud.packet.MinimapPacketRegister#register` и `xaero.map.message.WorldMapMessageRegister#register` индекс **4** зарегистрирован как `ClientboundRulesPacket`. Каналы создаются через `PacketHandlerRegistry` в `HudMod#loadCommon` и `WorldMap#loadCommon`: **xaerominimap:main** и **xaeroworldmap:main**.
 
-```java
-// 1. Блокировка радара сущностей (Entity Radar)
-manager.register(
-    MinimapProfiledConfigOptions.DISPLAY_RADAR,
-    () -> false,
-    channel -> HudMod.INSTANCE.isFairPlay(),
-    null, null, () -> FAIRPLAY_TOOLTIP
-);
+`xaero.lib.common.packet.payload.PacketPayloadCodec#decode` читает однобайтовый индекс, выбирает тип из реестра и вызывает его декодер. Это не VarInt, не строка JSON и не пакет XaeroLib config sync.
 
-// 2. Блокировка пещерного режима (Cave Mode)
-manager.register(
-    MinimapProfiledConfigOptions.CAVE_MODE_ALLOWED,
-    () -> false,
-    channel -> MinimapConfigClientUtils.isFairPlayForCaveMode() || HudMod.INSTANCE.getSettings().caveMapsDisabled() || MinimapConfigClientUtils.hasNoCaveModeEffect(),
-    null, null, () -> ...
-);
+| Поле NBT | Minimap | World Map | Значение для нужного режима |
+|---|---|---|---|
+| `cm` (TAG_Byte) | allowCaveModeOnServer | allowCaveModeOnServer | 1 |
+| `ncm` (TAG_Byte) | allowNetherCaveModeOnServer | allowNetherCaveModeOnServer | 1 |
+| `r` (TAG_Byte) | allowRadarOnServer | отсутствует | 0 |
+
+Minecraft 26.2 `FriendlyByteBuf#writeNbt` вызывает `NbtIo.writeAnyTag`: корень — **неназванный TAG_Compound**, без двух байтов длины имени корня. Имена дочерних TAG_Byte используют big-endian unsigned-short длину и UTF-8 (все используемые имена — ASCII).
+
+Полный payload Minimap (21 байт):
+
+```text
+04 0a 01 00 02 63 6d 01 01 00 03 6e 63 6d 01 01 00 01 72 00 00
 ```
 
-### Логика `isFairPlayForCaveMode()`
+World Map (16 байт):
 
-В `MinimapConfigClientUtils.java`:
-```java
-public static boolean isFairPlayForCaveMode() {
-    boolean fairplay = HudMod.INSTANCE.isFairPlay();
-    if (!fairplay) {
-        return false;
-    }
-    ClientLevel level = Minecraft.getInstance().level;
-    if (level == null) {
-        return true;
-    }
-    MinimapSession session = (MinimapSession)BuiltInHudModules.MINIMAP.getCurrentSession();
-    if (session == null) {
-        return true;
-    }
-    MinimapProcessor processor = session.getProcessor();
-    return !processor.isConsideringNetherFairPlayMessage() || level.dimension() != Level.NETHER;
-}
+```text
+04 0a 01 00 02 63 6d 01 01 00 03 6e 63 6d 01 00
 ```
 
----
+В Bukkit имя канала передаётся отдельным аргументом `Player.sendPluginMessage`, в массив оно не включается. Плагин регистрирует только исходящие каналы и отправляет payload лишь игрокам, объявившим соответствующий канал. Не требуется добавлять серверный Fabric-мод или посылать handshake. Обработчики rules не проверяют handshake: они сохраняют пакет в данных текущего клиентского мира. Отдельные handshake/config пакеты не имитируются.
 
-## 3. Разделение сущностей и пещер («Пещеры видно, сущности скрыты»)
+### Что именно блокирует радар
 
-По умолчанию в стандартном сервере пакет `§f§a§i§r§x§a§e§r§o` блокирует **одновременно** и радар сущностей, и пещерный режим.
+`xaero.hud.minimap.radar.state.RadarStateUpdater#update` очищает обновляемые списки, затем при отсутствии полноценного серверного конфигурационного канала читает `MinimapClientWorldData#getSyncedRules`. При `allowRadarOnServer == false` метод возвращается до перечисления сущностей. Настройка Display Radar в GUI при этом может оставаться включённой: запрещается наполнение радара сущностями.
 
-Чтобы отключить **только отображение сущностей**, но оставить **пещеры включёнными**:
-1. Клиент получает `§f§a§i§r§x§a§e§r§o` -> `isFairPlay()` становится `true`.
-2. В `MinimapConfigClientUtils#isFairPlayForCaveMode` метод принудительно возвращает `false`:
-   - В результате `DISPLAY_RADAR` принудительно выключен (`() -> false`), сущности **НЕ видны**.
-   - Опция `CAVE_MODE_ALLOWED` остаётся активной (`false` не форсируется), пещеры **ВИДНЫ**.
+### Что разрешает пещеры
+
+`xaero.common.settings.ModSettings#caveMapsDisabled` учитывает native-поля `allowCaveModeOnServer` и `allowNetherCaveModeOnServer`. При обоих true native-правила не запрещают пещеры. `WorldMapClientConfigUtils` отдельно учитывает синхронизированные правила World Map. Поэтому плагин отправляет правила обоим модам, если оба канала доступны.
+
+Разрешение пещер не принуждает клиента включить личную настройку отображения и не отменяет fair-play-редакцию, эффекты или другие запреты. Полноценный серверный config channel XaeroLib имеет приоритет над legacy native rules. Плагин его не регистрирует.
+
+## Legacy system chat
+
+`ClientEvents#handleClientSystemChatReceivedEvent` ищет маркеры в `Component#getString`, не в декоративном цвете компонента. Используются literal-строки с символом §.
+
+| Маркер | Действие |
+|---|---|
+| `§r§e§s§e§t§x§a§e§r§o` | Сброс sticky chat-флагов noMinimap, fair-play, nether exception; не сбрасывает native rules |
+| `§n§o§m§i§n§i§m§a§p` | Полное отключение миникарты |
+| `§f§a§i§r§x§a§e§r§o` | Fair-play: запрещает радар **и** пещеры |
+| `§x§a§e§r§o§m§m§n§e§t§h§e§r§i§s§f§a§i§r` | Исключение fair-play для пещер Minimap в Незере |
+| `§x§a§e§r§o§w§m§n§e§t§h§e§r§i§s§f§a§i§r` | Исключение fair-play для пещер World Map в Незере |
+
+Исключение Незера не разрешает пещеры обычного мира. `MinimapConfigClientUtils#isFairPlayForCaveMode` и `MinimapConfigOptionClientRedirectors` связывают оба ограничения именно для legacy fair-play. Это не означает, что в native-протоколе нет раздельных флагов.
+
+Порядок автоматического применения в плагине: reset chat-флагов → при необходимости disable или fair chat → актуальные native rules. В режиме по умолчанию fair-пакет отсутствует. Все native-флаги отправляются заново, чтобы старый запрет радара/пещер не сохранялся при переходе в другой мир. Respawn тоже пересоздаёт клиентские данные мира, поэтому требует повторной отправки.
+
+## Воспроизводимая проверка
+
+`src/test/compat/ClientProtocolCheck.java` создаёт настоящие реестры Minimap и World Map, декодирует payload плагина настоящим `PacketPayloadCodec`, проверяет тип результата и все флаги. Проверяются 16 сочетаний политики для каждого мода, без остаточных байтов. `scripts/verify_client_protocol.py` собирает classpath из оригинальных клиентских JAR, вложенной XaeroLib и кеша vanilla Minecraft; записывает версии/SHA-256 в JSON. Клиентские моды не патчатся и не распространяются вместе с плагином.
+
+Этот тест проверяет формат и диспетчеризацию пакетов, но не сетевую регистрацию на реальном Purpur-сервере и не отрисовку в игре. Для последнего нужен ручной сценарий из README.
